@@ -54,7 +54,7 @@ typedef enum
   MODO_FALLA
 } ModoSistema_t;
 
-int contador = 0;
+
 
 static volatile uint8_t byte_rx = 0;
 static volatile uint8_t linea_rx_lista = 0;
@@ -79,10 +79,9 @@ static void MX_USART2_UART_Init(void);
 
 /* USER CODE BEGIN PFP */
 
-
 static void UART_EnviarCadena(const char *msg);
 static const char* ModoATexto(ModoSistema_t modo);
-static void Procesar_Comando_UART_Avance1(char *cmd);
+static void Procesar_Comando_UART(char *cmd);
 
 /* USER CODE END PFP */
 
@@ -109,7 +108,7 @@ static const char* ModoATexto(ModoSistema_t modo)
   }
 }
 
-static void Procesar_Comando_UART_Avance1(char *cmd)
+static void Procesar_Comando_UART(char *cmd)
 {
   char resp[128];
   size_t len = strlen(cmd);
@@ -125,11 +124,94 @@ static void Procesar_Comando_UART_Avance1(char *cmd)
     return;
   }
 
-  if (strcmp(cmd, "STATUS") == 0)
+  if (strcmp(cmd, "MODE MAN") == 0)
+  {
+    if (modo_actual == MODO_FALLA)
+    {
+      UART_EnviarCadena("ERR 2\r\n");
+      return;
+    }
+    modo_actual = MODO_MANUAL;
+    modo_activo_anterior = MODO_MANUAL;
+    UART_EnviarCadena("OK\r\n");
+  }
+  
+  else if (strcmp(cmd, "MODE SCAN") == 0)
+  {
+    if (modo_actual == MODO_FALLA)
+    {
+      UART_EnviarCadena("ERR 2\r\n");
+      return;
+    }
+    modo_actual = MODO_BARRIDO;
+    modo_activo_anterior = MODO_BARRIDO;
+    UART_EnviarCadena("OK\r\n");
+  }
+
+  else if (strcmp(cmd, "MODE ALARM") == 0)
+  {
+    if (modo_actual == MODO_FALLA)
+    {
+      UART_EnviarCadena("ERR 2\r\n");
+      return;
+    }
+    modo_actual = MODO_ALARMA;
+    modo_activo_anterior = MODO_ALARMA;
+    UART_EnviarCadena("OK\r\n");
+  }
+
+  else if (strncmp(cmd, "GOTO ", 5U) == 0)
+  {
+    int angulo_val = 0;
+    char extra = '\0';
+    if (modo_actual == MODO_FALLA)
+    {
+      UART_EnviarCadena("ERR 2\r\n");
+      return;
+    }
+
+    if (sscanf(cmd + 5, "%d %c", &angulo_val, &extra) != 1 || angulo_val < 0 || angulo_val > 180)
+    {
+      UART_EnviarCadena("ERR 2\r\n");
+      return;
+    }
+
+    angulo_objetivo_grados = (float)angulo_val;
+    angulo_actual_grados = angulo_objetivo_grados; /* Marcador previo a conectar el motor */
+    UART_EnviarCadena("OK\r\n");
+  }
+
+  else if (strcmp(cmd, "TEMP") == 0)
+  {
+    float velocidad_sonido = 331.3f + (0.606f * ultima_temp_c);
+    snprintf(resp, sizeof(resp), "TEMP:%.1fC,V:%.2fm/s\r\n", ultima_temp_c, velocidad_sonido);
+    UART_EnviarCadena(resp);
+    UART_EnviarCadena("OK\r\n");
+  }
+
+  else if (strcmp(cmd, "STATUS") == 0)
   {
     snprintf(resp, sizeof(resp), "MODE:%s,ANG:%.1f,THR:%.1f,TEMP:%.1f\r\n",
              ModoATexto(modo_actual), angulo_actual_grados, umbral_cm, ultima_temp_c);
     UART_EnviarCadena(resp);
+    UART_EnviarCadena("OK\r\n");
+  }
+  else if (strcmp(cmd, "MEAS") == 0)
+  {
+    snprintf(resp, sizeof(resp), "D,%lu,%.1f,---,%.1f\r\n",
+             (unsigned long)HAL_GetTick(), angulo_actual_grados, ultima_temp_c);
+    UART_EnviarCadena(resp);
+    UART_EnviarCadena("OK\r\n");
+  }
+  else if (strcmp(cmd, "STOP") == 0)
+  {
+    angulo_objetivo_grados = angulo_actual_grados;
+    UART_EnviarCadena("OK\r\n");
+  }
+  else if (strcmp(cmd, "RESET") == 0)
+  {
+    modo_actual = modo_activo_anterior;
+    HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, GPIO_PIN_RESET);
     UART_EnviarCadena("OK\r\n");
   }
   else
@@ -193,7 +275,7 @@ int main(void)
       linea_rx_lista = 0U;
       __enable_irq();
 
-      Procesar_Comando_UART_Avance1(cmd_local);
+      Procesar_Comando_UART(cmd_local);
     }
 
     /* USER CODE END WHILE */
@@ -293,7 +375,7 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin : B1_Pin */
   GPIO_InitStruct.Pin = B1_Pin;
@@ -302,11 +384,11 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pin : LD2_Pin */
-  GPIO_InitStruct.Pin = LD2_Pin;
+  GPIO_InitStruct.Pin = LED_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(LD2_GPIO_Port, &GPIO_InitStruct);
+  HAL_GPIO_Init(LED_GPIO_Port, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
@@ -329,7 +411,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
         buffer_rx_listo[RX_CMD_MAX_LEN - 1U] = '\0';
         indice_rx_trabajo = 0U;
         linea_rx_lista = 1U;
-        contador++;
+        
 
       }
       else if (indice_rx_trabajo < (RX_CMD_MAX_LEN - 1U))
