@@ -18,6 +18,8 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "string.h"
+#include "stdio.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -31,7 +33,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
+#define RX_CMD_MAX_LEN 64U
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -44,18 +46,97 @@ UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
 
+typedef enum
+{
+  MODO_MANUAL = 0,
+  MODO_BARRIDO,
+  MODO_ALARMA,
+  MODO_FALLA
+} ModoSistema_t;
+
+int contador = 0;
+
+static volatile uint8_t byte_rx = 0;
+static volatile uint8_t linea_rx_lista = 0;
+static char buffer_rx_trabajo[RX_CMD_MAX_LEN];
+static uint16_t indice_rx_trabajo = 0;
+static char buffer_rx_listo[RX_CMD_MAX_LEN];
+
+static ModoSistema_t modo_actual = MODO_MANUAL;
+static ModoSistema_t modo_activo_anterior = MODO_MANUAL;
+static float angulo_objetivo_grados = 0.0f;
+static float angulo_actual_grados = 0.0f;
+static float ultima_temp_c = 20.0f;
+static float umbral_cm = 50.0f;
+
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_USART2_UART_Init(void);
+
 /* USER CODE BEGIN PFP */
+
+
+static void UART_EnviarCadena(const char *msg);
+static const char* ModoATexto(ModoSistema_t modo);
+static void Procesar_Comando_UART_Avance1(char *cmd);
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+
+static void UART_EnviarCadena(const char *msg)
+{
+  if (msg != NULL)
+  {
+    (void)HAL_UART_Transmit(&huart2, (uint8_t *)msg, (uint16_t)strlen(msg), 50U);
+  }
+}
+
+static const char* ModoATexto(ModoSistema_t modo)
+{
+  switch (modo)
+  {
+    case MODO_MANUAL:  return "MAN";
+    case MODO_BARRIDO: return "SCAN";
+    case MODO_ALARMA:  return "ALARM";
+    case MODO_FALLA:   return "FALLA";
+    default:           return "MAN";
+  }
+}
+
+static void Procesar_Comando_UART_Avance1(char *cmd)
+{
+  char resp[128];
+  size_t len = strlen(cmd);
+
+  while (len > 0U && (cmd[len - 1U] == '\r' || cmd[len - 1U] == '\n' || cmd[len - 1U] == ' '))
+  {
+    cmd[len - 1U] = '\0';
+    len--;
+  }
+
+  if (len == 0U)
+  {
+    return;
+  }
+
+  if (strcmp(cmd, "STATUS") == 0)
+  {
+    snprintf(resp, sizeof(resp), "MODE:%s,ANG:%.1f,THR:%.1f,TEMP:%.1f\r\n",
+             ModoATexto(modo_actual), angulo_actual_grados, umbral_cm, ultima_temp_c);
+    UART_EnviarCadena(resp);
+    UART_EnviarCadena("OK\r\n");
+  }
+  else
+  {
+    UART_EnviarCadena("ERR 1\r\n");
+  }
+}
 
 /* USER CODE END 0 */
 
@@ -89,7 +170,12 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_USART2_UART_Init();
+
+
   /* USER CODE BEGIN 2 */
+
+  UART_EnviarCadena("Placa encendida\r\n");
+  (void)HAL_UART_Receive_IT(&huart2, (uint8_t *)&byte_rx, 1U);
 
   /* USER CODE END 2 */
 
@@ -97,6 +183,19 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+
+    if (linea_rx_lista != 0U)
+    {
+      char cmd_local[RX_CMD_MAX_LEN];
+      __disable_irq();
+      strncpy(cmd_local, buffer_rx_listo, RX_CMD_MAX_LEN);
+      cmd_local[RX_CMD_MAX_LEN - 1U] = '\0';
+      linea_rx_lista = 0U;
+      __enable_irq();
+
+      Procesar_Comando_UART_Avance1(cmd_local);
+    }
+
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -156,7 +255,7 @@ static void MX_USART2_UART_Init(void)
 
   /* USER CODE END USART2_Init 1 */
   huart2.Instance = USART2;
-  huart2.Init.BaudRate = 38400;
+  huart2.Init.BaudRate = 115200;
   huart2.Init.WordLength = UART_WORDLENGTH_8B;
   huart2.Init.StopBits = UART_STOPBITS_1;
   huart2.Init.Parity = UART_PARITY_NONE;
@@ -215,6 +314,37 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+  
+  if (huart->Instance == USART2)
+  {
+    if (linea_rx_lista == 0U)
+    {
+      if (byte_rx == '\n' || byte_rx == '\r')
+      {
+        buffer_rx_trabajo[indice_rx_trabajo] = '\0';
+        strncpy(buffer_rx_listo, buffer_rx_trabajo, RX_CMD_MAX_LEN);
+        buffer_rx_listo[RX_CMD_MAX_LEN - 1U] = '\0';
+        indice_rx_trabajo = 0U;
+        linea_rx_lista = 1U;
+        contador++;
+
+      }
+      else if (indice_rx_trabajo < (RX_CMD_MAX_LEN - 1U))
+      {
+        buffer_rx_trabajo[indice_rx_trabajo++] = (char)byte_rx;
+      }
+      else
+      {
+        indice_rx_trabajo = 0U;
+      }
+    }
+
+    (void)HAL_UART_Receive_IT(&huart2, (uint8_t *)&byte_rx, 1U);
+  }
+}
 
 /* USER CODE END 4 */
 
