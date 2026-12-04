@@ -18,11 +18,13 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include "string.h"
-#include "stdio.h"
+
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "string.h"
+#include "stdio.h"
+#include "stdlib.h"
 
 /* USER CODE END Includes */
 
@@ -33,6 +35,19 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+#define PASOS_POR_VUELTA       2048.0f
+#define GRADOS_POR_PASO        (360.0f / PASOS_POR_VUELTA)
+#define INTERVALO_PASO_MS      5U
+
+#define MOTOR_IN1_GPIO_Port    COIL1_GPIO_Port
+#define MOTOR_IN1_Pin          COIL1_Pin
+#define MOTOR_IN2_GPIO_Port    COIL2_GPIO_Port
+#define MOTOR_IN2_Pin          COIL2_Pin
+#define MOTOR_IN3_GPIO_Port    COIL3_GPIO_Port
+#define MOTOR_IN3_Pin          COIL3_Pin
+#define MOTOR_IN4_GPIO_Port    COIL4_GPIO_Port
+#define MOTOR_IN4_Pin          COIL4_Pin
+
 #define RX_CMD_MAX_LEN 64U
 /* USER CODE END PD */
 
@@ -46,6 +61,7 @@ UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
 
+//modos del sistema
 typedef enum
 {
   MODO_MANUAL = 0,
@@ -53,7 +69,6 @@ typedef enum
   MODO_ALARMA,
   MODO_FALLA
 } ModoSistema_t;
-
 
 
 static volatile uint8_t byte_rx = 0;
@@ -69,6 +84,19 @@ static float angulo_actual_grados = 0.0f;
 static float ultima_temp_c = 20.0f;
 static float umbral_cm = 50.0f;
 
+static uint32_t ultimo_tick_paso = 0U;
+static uint8_t indice_paso_bobina = 0U;
+static int32_t paso_actual_acumulado = 0;
+
+
+// Arreglo de secuencias de pasos para el motor paso a paso
+static const uint8_t secuencia_pasos[4][4] = {
+  {1U, 0U, 0U, 0U},
+  {0U, 1U, 0U, 0U},
+  {0U, 0U, 1U, 0U},
+  {0U, 0U, 0U, 1U}
+};
+
 
 /* USER CODE END PV */
 
@@ -76,17 +104,27 @@ static float umbral_cm = 50.0f;
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_USART2_UART_Init(void);
-
 /* USER CODE BEGIN PFP */
 
 static void UART_EnviarCadena(const char *msg);
 static const char* ModoATexto(ModoSistema_t modo);
 static void Procesar_Comando_UART(char *cmd);
 
+static void Motor_ApagarBobinas(void);
+static void Motor_AplicarPaso(uint8_t idx_fase);
+static void Motor_ActualizarNoBloqueante(uint32_t ahora_ms);
+
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+
+static void Formatear_1Decimal(float valor, int *entero, int *decima)
+{
+  int escalado = (int)((valor >= 0.0f) ? (valor * 10.0f + 0.5f) : (valor * 10.0f - 0.5f));
+  *entero = escalado / 10;
+  *decima = abs(escalado % 10);
+}
 
 static void UART_EnviarCadena(const char *msg)
 {
@@ -136,7 +174,7 @@ static void Procesar_Comando_UART(char *cmd)
     UART_EnviarCadena("OK\r\n");
   }
   
-  else if (strcmp(cmd, "MODE SCAN") == 0)
+  else if (strcmp(cmd, "MODE BARRIDO") == 0)
   {
     if (modo_actual == MODO_FALLA)
     {
@@ -162,6 +200,9 @@ static void Procesar_Comando_UART(char *cmd)
 
   else if (strncmp(cmd, "GOTO ", 5U) == 0)
   {
+
+    
+
     int angulo_val = 0;
     char extra = '\0';
     if (modo_actual == MODO_FALLA)
@@ -177,7 +218,6 @@ static void Procesar_Comando_UART(char *cmd)
     }
 
     angulo_objetivo_grados = (float)angulo_val;
-    angulo_actual_grados = angulo_objetivo_grados; /* Marcador previo a conectar el motor */
     UART_EnviarCadena("OK\r\n");
   }
 
@@ -191,8 +231,13 @@ static void Procesar_Comando_UART(char *cmd)
 
   else if (strcmp(cmd, "STATUS") == 0)
   {
-    snprintf(resp, sizeof(resp), "MODE:%s,ANG:%.1f,THR:%.1f,TEMP:%.1f\r\n",
-             ModoATexto(modo_actual), angulo_actual_grados, umbral_cm, ultima_temp_c);
+   int ang_e, ang_d, thr_e, thr_d, tmp_e, tmp_d;
+    Formatear_1Decimal(angulo_actual_grados, &ang_e, &ang_d);
+    Formatear_1Decimal(umbral_cm, &thr_e, &thr_d);
+    Formatear_1Decimal(ultima_temp_c, &tmp_e, &tmp_d);
+
+    snprintf(resp, sizeof(resp), "MODE:%s,ANG:%d.%d,THR:%d.%d,TEMP:%d.%d\r\n",
+         ModoATexto(modo_actual), ang_e, ang_d, thr_e, thr_d, tmp_e, tmp_d);
     UART_EnviarCadena(resp);
     UART_EnviarCadena("OK\r\n");
   }
@@ -203,9 +248,12 @@ static void Procesar_Comando_UART(char *cmd)
     UART_EnviarCadena(resp);
     UART_EnviarCadena("OK\r\n");
   }
+
+
   else if (strcmp(cmd, "STOP") == 0)
   {
     angulo_objetivo_grados = angulo_actual_grados;
+    Motor_ApagarBobinas();
     UART_EnviarCadena("OK\r\n");
   }
   else if (strcmp(cmd, "RESET") == 0)
@@ -217,6 +265,63 @@ static void Procesar_Comando_UART(char *cmd)
   else
   {
     UART_EnviarCadena("ERR 1\r\n");
+  }
+}
+
+static void Motor_ApagarBobinas(void)
+{
+  HAL_GPIO_WritePin(MOTOR_IN1_GPIO_Port, MOTOR_IN1_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(MOTOR_IN2_GPIO_Port, MOTOR_IN2_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(MOTOR_IN3_GPIO_Port, MOTOR_IN3_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(MOTOR_IN4_GPIO_Port, MOTOR_IN4_Pin, GPIO_PIN_RESET);
+}
+
+static void Motor_AplicarPaso(uint8_t idx_fase)
+{
+  const uint8_t *fase = secuencia_pasos[idx_fase & 0x03U];
+  HAL_GPIO_WritePin(MOTOR_IN1_GPIO_Port, MOTOR_IN1_Pin, (fase[0] != 0U) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(MOTOR_IN2_GPIO_Port, MOTOR_IN2_Pin, (fase[1] != 0U) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(MOTOR_IN3_GPIO_Port, MOTOR_IN3_Pin, (fase[2] != 0U) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(MOTOR_IN4_GPIO_Port, MOTOR_IN4_Pin, (fase[3] != 0U) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+static void Motor_ActualizarNoBloqueante(uint32_t ahora_ms)
+{
+  int32_t paso_objetivo;
+
+  if (modo_actual == MODO_FALLA)
+  {
+    Motor_ApagarBobinas();
+    return;
+  }
+
+  paso_objetivo = (int32_t)((angulo_objetivo_grados / GRADOS_POR_PASO) +
+                            ((angulo_objetivo_grados >= 0.0f) ? 0.5f : -0.5f));
+
+  if (paso_actual_acumulado == paso_objetivo)
+  {
+    Motor_ApagarBobinas();
+    angulo_actual_grados = (float)paso_actual_acumulado * GRADOS_POR_PASO;
+    return;
+  }
+
+  if ((ahora_ms - ultimo_tick_paso) >= INTERVALO_PASO_MS)
+  {
+    ultimo_tick_paso = ahora_ms;
+
+    if (paso_actual_acumulado < paso_objetivo)
+    {
+      paso_actual_acumulado++;
+      indice_paso_bobina = (uint8_t)((indice_paso_bobina + 1U) & 0x03U);
+    }
+    else
+    {
+      paso_actual_acumulado--;
+      indice_paso_bobina = (uint8_t)((indice_paso_bobina + 3U) & 0x03U);
+    }
+
+    Motor_AplicarPaso(indice_paso_bobina);
+    angulo_actual_grados = (float)paso_actual_acumulado * GRADOS_POR_PASO;
   }
 }
 
@@ -252,10 +357,9 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_USART2_UART_Init();
-
-
   /* USER CODE BEGIN 2 */
 
+  Motor_ApagarBobinas();
   UART_EnviarCadena("Placa encendida\r\n");
   (void)HAL_UART_Receive_IT(&huart2, (uint8_t *)&byte_rx, 1U);
 
@@ -266,6 +370,7 @@ int main(void)
   while (1)
   {
 
+    
     if (linea_rx_lista != 0U)
     {
       char cmd_local[RX_CMD_MAX_LEN];
@@ -277,6 +382,8 @@ int main(void)
 
       Procesar_Comando_UART(cmd_local);
     }
+
+    Motor_ActualizarNoBloqueante(HAL_GetTick());
 
     /* USER CODE END WHILE */
 
@@ -375,7 +482,10 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOA, COIL1_Pin|COIL2_Pin|COIL3_Pin, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOB, COIL4_Pin|LED_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin : B1_Pin */
   GPIO_InitStruct.Pin = B1_Pin;
@@ -383,12 +493,19 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : LD2_Pin */
-  GPIO_InitStruct.Pin = LED_Pin;
+  /*Configure GPIO pins : COIL1_Pin COIL2_Pin COIL3_Pin */
+  GPIO_InitStruct.Pin = COIL1_Pin|COIL2_Pin|COIL3_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(LED_GPIO_Port, &GPIO_InitStruct);
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : COIL4_Pin LED_Pin */
+  GPIO_InitStruct.Pin = COIL4_Pin|LED_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
