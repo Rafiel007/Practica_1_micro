@@ -24,6 +24,7 @@
 #include "string.h"
 #include "stdio.h"
 #include "stdlib.h"
+#include "math.h"
 
 /* USER CODE END Includes */
 
@@ -54,6 +55,15 @@
 #define NUM_MUESTRAS_ADC       8U
 #define INTERVALO_MUESTRA_ADC_MS 20U
 
+#define NTC_ADC_CHANNEL        ADC_CHANNEL_10
+#define POT_ADC_CHANNEL        ADC_CHANNEL_6
+#define NTC_R_FIJA_OHM         10000.0f
+#define NTC_R0_OHM             10000.0f
+#define NTC_T0_K               298.15f
+#define NTC_BETA_K             3950.0f
+#define INTERVALO_TEMP_MS      1000U
+#define TEMP_FALLBACK_C        20.0f
+
 
 #define RX_CMD_MAX_LEN 64U
 
@@ -67,6 +77,7 @@
 
 /* Private variables ---------------------------------------------------------*/
 ADC_HandleTypeDef hadc1;
+DMA_HandleTypeDef hdma_adc1;
 
 UART_HandleTypeDef huart2;
 
@@ -128,11 +139,22 @@ static uint32_t ultimo_tick_adc = 0U;
 static uint32_t acumulador_adc = 0U;
 static uint8_t cuenta_muestras_adc = 0U;
 
+//temperatura
+static uint32_t ultimo_tick_temp = 0U;
+
+
+static uint16_t adc_dma_buffer[2];
+
+static volatile uint8_t adc_dma_ocupado = 0U;
+static volatile uint8_t adc_dma_lista = 0U;
+
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
+static void MX_DMA_Init(void);
 static void MX_USART2_UART_Init(void);
 static void MX_ADC1_Init(void);
 /* USER CODE BEGIN PFP */
@@ -155,6 +177,13 @@ static void Barrido_ActualizarNoBloqueante(void);
 
 
 static void Umbral_ADC_ActualizarNoBloqueante(uint32_t ahora_ms);
+
+static uint32_t ultimo_raw_ntc = 2048U;
+static uint8_t adc_secuencia_lista = 0U;
+
+
+static void ADC1_LeerSecuenciaNoBloqueante(uint32_t ahora_ms);
+static void ADC1_ProcesarResultados(void);
 
 /* USER CODE END PFP */
 
@@ -548,6 +577,103 @@ static void Umbral_ADC_ActualizarNoBloqueante(uint32_t ahora_ms)
   }
 }
 
+//temperatura
+static void ADC1_LeerSecuenciaNoBloqueante(uint32_t ahora_ms)
+{
+    if (adc_dma_ocupado || adc_dma_lista)
+        return;
+
+    if ((ahora_ms - ultimo_tick_adc) < INTERVALO_MUESTRA_ADC_MS)
+        return;
+
+    ultimo_tick_adc = ahora_ms;
+    adc_dma_ocupado = 1U;
+
+    if (HAL_ADC_Start_DMA(&hadc1,
+                          (uint32_t *)adc_dma_buffer,
+                          2U) != HAL_OK)
+    {
+        adc_dma_ocupado = 0U;
+    }
+}
+void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
+{
+    if (hadc->Instance == ADC1)
+    {
+        adc_dma_ocupado = 0U;
+        adc_dma_lista = 1U;
+    }
+}
+static void ADC1_ProcesarResultados(void)
+{
+    if (adc_dma_lista == 0U)
+        return;
+
+    uint16_t raw_pot = adc_dma_buffer[0];
+    uint16_t raw_ntc = adc_dma_buffer[1];
+
+    adc_dma_lista = 0U;
+
+    // Promedio del potenciómetro
+    acumulador_adc += raw_pot;
+    cuenta_muestras_adc++;
+
+    if (cuenta_muestras_adc >= NUM_MUESTRAS_ADC)
+    {
+        float promedio = (float)acumulador_adc /
+                         (float)NUM_MUESTRAS_ADC;
+
+        float frac = promedio / 4095.0f;
+
+        umbral_cm = UMBRAL_MIN_CM +
+            frac * (UMBRAL_MAX_CM - UMBRAL_MIN_CM);
+
+        acumulador_adc = 0U;
+        cuenta_muestras_adc = 0U;
+    }
+
+    // Guardar última lectura del NTC
+    ultimo_raw_ntc = raw_ntc;
+    adc_secuencia_lista = 1U;
+}
+
+static float NTC_RawACelsius(uint32_t raw_adc)
+{
+  if (raw_adc == 0U)
+  {
+    raw_adc = 1U;
+  }
+  else if (raw_adc >= 4095U)
+  {
+    raw_adc = 4094U;
+  }
+
+  float frac = (float)raw_adc / 4095.0f;
+
+  float r_ntc = NTC_R_FIJA_OHM * (frac / (1.0f - frac));
+
+  float inv_t = (1.0f / NTC_T0_K) + ((1.0f / NTC_BETA_K) * logf(r_ntc / NTC_R0_OHM));
+  float temp_c = (1.0f / inv_t) - 273.15f;
+
+  if (temp_c < -40.0f || temp_c > 125.0f)
+  {
+    return TEMP_FALLBACK_C;
+  }
+  return temp_c;
+}
+
+
+static void Temp_NTC_ActualizarNoBloqueante(uint32_t ahora_ms)
+{
+  if ((ahora_ms - ultimo_tick_temp) < INTERVALO_TEMP_MS)
+        return;
+  ultimo_tick_temp = ahora_ms;
+
+  if (adc_secuencia_lista != 0U)
+  {
+    ultima_temp_c = NTC_RawACelsius(ultimo_raw_ntc);
+  }
+}
 
 /* USER CODE END 0 */
 
@@ -580,6 +706,7 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
   MX_USART2_UART_Init();
   MX_ADC1_Init();
   /* USER CODE BEGIN 2 */
@@ -594,25 +721,32 @@ int main(void)
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
-  {
-
-    
+{
     if (linea_rx_lista != 0U)
     {
-      char cmd_local[RX_CMD_MAX_LEN];
-      __disable_irq();
-      strncpy(cmd_local, buffer_rx_listo, RX_CMD_MAX_LEN);
-      cmd_local[RX_CMD_MAX_LEN - 1U] = '\0';
-      linea_rx_lista = 0U;
-      __enable_irq();
+        char cmd_local[RX_CMD_MAX_LEN];
 
-      Procesar_Comando_UART(cmd_local);
+        __disable_irq();
+
+        memcpy(cmd_local, buffer_rx_listo, RX_CMD_MAX_LEN);
+        cmd_local[RX_CMD_MAX_LEN - 1U] = '\0';
+
+        linea_rx_lista = 0U;
+
+        __enable_irq();
+
+        Procesar_Comando_UART(cmd_local);
     }
 
-    Motor_ActualizarNoBloqueante(HAL_GetTick());
+    uint32_t ahora_ms = HAL_GetTick();
+
+    Motor_ActualizarNoBloqueante(ahora_ms);
     Barrido_ActualizarNoBloqueante();
-    Ultrasonido_ActualizarNoBloqueante(HAL_GetTick());
-    Umbral_ADC_ActualizarNoBloqueante(HAL_GetTick());
+    Ultrasonido_ActualizarNoBloqueante(ahora_ms);
+
+    ADC1_LeerSecuenciaNoBloqueante(ahora_ms);
+    ADC1_ProcesarResultados();
+    Temp_NTC_ActualizarNoBloqueante(ahora_ms);
 
     /* USER CODE END WHILE */
 
@@ -691,13 +825,13 @@ static void MX_ADC1_Init(void)
   hadc1.Instance = ADC1;
   hadc1.Init.ClockPrescaler = ADC_CLOCK_ASYNC_DIV1;
   hadc1.Init.Resolution = ADC_RESOLUTION_12B;
-  hadc1.Init.ScanConvMode = ADC_SCAN_DISABLE;
+  hadc1.Init.ScanConvMode = ADC_SCAN_ENABLE;
   hadc1.Init.ContinuousConvMode = DISABLE;
   hadc1.Init.DiscontinuousConvMode = DISABLE;
   hadc1.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_NONE;
   hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;
   hadc1.Init.DataAlign = ADC_DATAALIGN_RIGHT;
-  hadc1.Init.NbrOfConversion = 1;
+  hadc1.Init.NbrOfConversion = 2;
   hadc1.Init.DMAContinuousRequests = DISABLE;
   hadc1.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
   hadc1.Init.LowPowerAutoWait = DISABLE;
@@ -715,6 +849,15 @@ static void MX_ADC1_Init(void)
   sConfig.SamplingTime = ADC_SAMPLETIME_61CYCLES_5;
   sConfig.OffsetNumber = ADC_OFFSET_NONE;
   sConfig.Offset = 0;
+  if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Configure Regular Channel
+  */
+  sConfig.Channel = ADC_CHANNEL_10;
+  sConfig.Rank = ADC_REGULAR_RANK_2;
   if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
   {
     Error_Handler();
@@ -757,6 +900,22 @@ static void MX_USART2_UART_Init(void)
   /* USER CODE BEGIN USART2_Init 2 */
 
   /* USER CODE END USART2_Init 2 */
+
+}
+
+/**
+  * Enable DMA controller clock
+  */
+static void MX_DMA_Init(void)
+{
+
+  /* DMA controller clock enable */
+  __HAL_RCC_DMA1_CLK_ENABLE();
+
+  /* DMA interrupt init */
+  /* DMA1_Channel1_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA1_Channel1_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(DMA1_Channel1_IRQn);
 
 }
 
@@ -809,6 +968,14 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(ECHO_GPIO_Port, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : PB8 PB9 */
+  GPIO_InitStruct.Pin = GPIO_PIN_8|GPIO_PIN_9;
+  GPIO_InitStruct.Mode = GPIO_MODE_AF_OD;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
+  GPIO_InitStruct.Alternate = GPIO_AF4_I2C1;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 

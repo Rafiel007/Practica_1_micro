@@ -69,6 +69,8 @@ void Error_Handler(void);
 #define USART_RX_GPIO_Port GPIOA
 #define COIL3_Pin GPIO_PIN_4
 #define COIL3_GPIO_Port GPIOA
+#define ADCtemp_Pin GPIO_PIN_6
+#define ADCtemp_GPIO_Port GPIOA
 #define COIL4_Pin GPIO_PIN_0
 #define COIL4_GPIO_Port GPIOB
 #define LED_Pin GPIO_PIN_13
