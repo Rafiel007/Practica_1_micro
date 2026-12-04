@@ -19,7 +19,6 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 
-
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "string.h"
@@ -48,7 +47,17 @@
 #define MOTOR_IN4_GPIO_Port    COIL4_GPIO_Port
 #define MOTOR_IN4_Pin          COIL4_Pin
 
+#define UMBRAL_MIN_CM          5.0f
+#define UMBRAL_MAX_CM          200.0f
+#define INTERVALO_ADC_MS       100U
+
+#define NUM_MUESTRAS_ADC       8U
+#define INTERVALO_MUESTRA_ADC_MS 20U
+
+
 #define RX_CMD_MAX_LEN 64U
+
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -57,6 +66,8 @@
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
+ADC_HandleTypeDef hadc1;
+
 UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
@@ -102,13 +113,20 @@ static const uint8_t secuencia_pasos[4][4] = {
 
 //barrido de motor 
 static float barrido_min_grados = 0.0f;
-
 static float barrido_max_grados = 180.0f;
-
 static uint8_t barrido_hacia_max = 1U;
 
+// Sensor ultrasonico
+static float ultima_distancia_cm = -1.0f;
+static uint8_t distancia_valida = 0U;
+static uint32_t ultimo_tick_ultrasónico = 0U;
+static uint8_t fallos_ultrasonico = 0U;
 
+//lectura adc
 
+static uint32_t ultimo_tick_adc = 0U;
+static uint32_t acumulador_adc = 0U;
+static uint8_t cuenta_muestras_adc = 0U;
 
 /* USER CODE END PV */
 
@@ -116,18 +134,27 @@ static uint8_t barrido_hacia_max = 1U;
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_USART2_UART_Init(void);
+static void MX_ADC1_Init(void);
 /* USER CODE BEGIN PFP */
 
 static void UART_EnviarCadena(const char *msg);
 static const char* ModoATexto(ModoSistema_t modo);
 static void Procesar_Comando_UART(char *cmd);
 
+//driver para motor paso a paso
 static void Motor_ApagarBobinas(void);
 static void Motor_AplicarPaso(uint8_t idx_fase);
 static void Motor_ActualizarNoBloqueante(uint32_t ahora_ms);
 
+//driver para sensor ultrasonico
+static void DWT_Init_Micros(void);
+static void Ultrasonido_ActualizarNoBloqueante(uint32_t ahora_ms);
+
 //para barrido de motor
 static void Barrido_ActualizarNoBloqueante(void);
+
+
+static void Umbral_ADC_ActualizarNoBloqueante(uint32_t ahora_ms);
 
 /* USER CODE END PFP */
 
@@ -260,8 +287,22 @@ static void Procesar_Comando_UART(char *cmd)
   }
   else if (strcmp(cmd, "MEAS") == 0)
   {
-    snprintf(resp, sizeof(resp), "D,%lu,%.1f,---,%.1f\r\n",
-             (unsigned long)HAL_GetTick(), angulo_actual_grados, ultima_temp_c);
+int ang_e, ang_d, tmp_e, tmp_d;
+    Formatear_1Decimal(angulo_actual_grados, &ang_e, &ang_d);
+    Formatear_1Decimal(ultima_temp_c, &tmp_e, &tmp_d);
+
+    if (distancia_valida != 0U)
+    {
+      int dist_e, dist_d;
+      Formatear_1Decimal(ultima_distancia_cm, &dist_e, &dist_d);
+      snprintf(resp, sizeof(resp), "D,%lu,%d.%d,%d.%d,%d.%d\r\n",
+               (unsigned long)HAL_GetTick(), ang_e, ang_d, dist_e, dist_d, tmp_e, tmp_d);
+    }
+    else
+    {
+      snprintf(resp, sizeof(resp), "D,%lu,%d.%d,---,%d.%d\r\n",
+               (unsigned long)HAL_GetTick(), ang_e, ang_d, tmp_e, tmp_d);
+    }
     UART_EnviarCadena(resp);
     UART_EnviarCadena("OK\r\n");
   }
@@ -282,6 +323,7 @@ static void Procesar_Comando_UART(char *cmd)
   else if (strcmp(cmd, "RESET") == 0)
   {
     modo_actual = modo_activo_anterior;
+    fallos_ultrasonico = 0U;
     HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, GPIO_PIN_RESET);
     UART_EnviarCadena("OK\r\n");
   }
@@ -348,6 +390,100 @@ static void Motor_ActualizarNoBloqueante(uint32_t ahora_ms)
   }
 }
 
+static void DWT_Init_Micros(void)
+{
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT->CYCCNT = 0U;
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+}
+
+static uint8_t Ultrasonido_MedirCm(float *dist_out_cm)
+{
+  uint32_t clk_mhz = SystemCoreClock / 1000000U;
+  if (clk_mhz == 0U)
+  {
+    clk_mhz = 8U;
+  }
+
+  
+  HAL_GPIO_WritePin(TRIGG_GPIO_Port, TRIGG_Pin, GPIO_PIN_RESET);
+  uint32_t t0 = DWT->CYCCNT;
+  while (((DWT->CYCCNT - t0) / clk_mhz) < 2U) {}
+
+  HAL_GPIO_WritePin(TRIGG_GPIO_Port, TRIGG_Pin, GPIO_PIN_SET);
+  t0 = DWT->CYCCNT;
+  while (((DWT->CYCCNT - t0) / clk_mhz) < 10U) {}
+  HAL_GPIO_WritePin(TRIGG_GPIO_Port, TRIGG_Pin, GPIO_PIN_RESET);
+
+  
+  uint32_t inicio_espera = DWT->CYCCNT;
+  uint32_t timeout_ciclos = 25000U * clk_mhz;
+  while (HAL_GPIO_ReadPin(ECHO_GPIO_Port, ECHO_Pin) == GPIO_PIN_RESET)
+  {
+    if ((DWT->CYCCNT - inicio_espera) > timeout_ciclos)
+    {
+      return 0U;
+    }
+  }
+
+  
+  
+  uint32_t inicio_pulso = DWT->CYCCNT;
+  while (HAL_GPIO_ReadPin(ECHO_GPIO_Port, ECHO_Pin) == GPIO_PIN_SET)
+  {
+    if ((DWT->CYCCNT - inicio_pulso) > timeout_ciclos)
+    {
+      return 0U;
+    }
+  }
+
+  uint32_t ciclos_pulso = DWT->CYCCNT - inicio_pulso;
+  float tiempo_s = (float)ciclos_pulso / (float)SystemCoreClock;
+
+  
+  float vel_cm_por_s = (331.3f + (0.606f * ultima_temp_c)) * 100.0f;
+  float distancia = (tiempo_s * vel_cm_por_s) * 0.5f;
+
+  if (distancia < 2.0f || distancia > 400.0f)
+  {
+    return 0U;
+  }
+
+  *dist_out_cm = distancia;
+  return 1U;
+}
+
+static void Ultrasonido_ActualizarNoBloqueante(uint32_t ahora_ms)
+{
+  if ((ahora_ms - ultimo_tick_ultrasónico) < 150U)
+  {
+    return;
+  }
+  ultimo_tick_ultrasónico = ahora_ms;
+
+  float lectura_cm = 0.0f;
+  if (Ultrasonido_MedirCm(&lectura_cm) != 0U)
+  {
+    ultima_distancia_cm = lectura_cm;
+    distancia_valida = 1U;
+    fallos_ultrasonico = 0U;
+  }
+  else
+  {
+    distancia_valida = 0U;
+    fallos_ultrasonico++;
+
+    // si pasan 5 fallos seguidos, entra en estado falla
+    if (fallos_ultrasonico >= 5U && modo_actual != MODO_FALLA)
+    {
+      modo_activo_anterior = modo_actual;
+      modo_actual = MODO_FALLA;
+      Motor_ApagarBobinas();
+      HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, GPIO_PIN_SET);
+    }
+  }
+}
+
 // barrido de motor 
 static void Barrido_ActualizarNoBloqueante(void)
 {
@@ -380,6 +516,35 @@ static void Barrido_ActualizarNoBloqueante(void)
       barrido_hacia_max = 1U;
       angulo_objetivo_grados = barrido_max_grados;
     }
+  }
+}
+
+static void Umbral_ADC_ActualizarNoBloqueante(uint32_t ahora_ms)
+{
+  if ((ahora_ms - ultimo_tick_adc) < INTERVALO_MUESTRA_ADC_MS)
+  {
+    return;
+  }
+  ultimo_tick_adc = ahora_ms;
+
+  if (HAL_ADC_Start(&hadc1) == HAL_OK)
+  {
+    if (HAL_ADC_PollForConversion(&hadc1, 1U) == HAL_OK)
+    {
+      acumulador_adc += HAL_ADC_GetValue(&hadc1);
+      cuenta_muestras_adc++;
+
+      if (cuenta_muestras_adc >= NUM_MUESTRAS_ADC)
+      {
+        float promedio_raw = (float)acumulador_adc / (float)NUM_MUESTRAS_ADC;
+        float frac = promedio_raw / 4095.0f;
+        umbral_cm = UMBRAL_MIN_CM + (frac * (UMBRAL_MAX_CM - UMBRAL_MIN_CM));
+
+        acumulador_adc = 0U;
+        cuenta_muestras_adc = 0U;
+      }
+    }
+    (void)HAL_ADC_Stop(&hadc1);
   }
 }
 
@@ -416,11 +581,13 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_USART2_UART_Init();
+  MX_ADC1_Init();
   /* USER CODE BEGIN 2 */
 
   Motor_ApagarBobinas();
   UART_EnviarCadena("Placa encendida\r\n");
   (void)HAL_UART_Receive_IT(&huart2, (uint8_t *)&byte_rx, 1U);
+  DWT_Init_Micros();
 
   /* USER CODE END 2 */
 
@@ -444,6 +611,8 @@ int main(void)
 
     Motor_ActualizarNoBloqueante(HAL_GetTick());
     Barrido_ActualizarNoBloqueante();
+    Ultrasonido_ActualizarNoBloqueante(HAL_GetTick());
+    Umbral_ADC_ActualizarNoBloqueante(HAL_GetTick());
 
     /* USER CODE END WHILE */
 
@@ -460,14 +629,18 @@ void SystemClock_Config(void)
 {
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};
   RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+  RCC_PeriphCLKInitTypeDef PeriphClkInit = {0};
 
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
   */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI|RCC_OSCILLATORTYPE_HSE;
   RCC_OscInitStruct.HSEState = RCC_HSE_BYPASS;
   RCC_OscInitStruct.HSIState = RCC_HSI_ON;
-  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_NONE;
+  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI;
+  RCC_OscInitStruct.PLL.PLLMUL = RCC_PLL_MUL16;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
     Error_Handler();
@@ -486,6 +659,70 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
+  PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_ADC1;
+  PeriphClkInit.Adc1ClockSelection = RCC_ADC1PLLCLK_DIV1;
+
+  if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+/**
+  * @brief ADC1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_ADC1_Init(void)
+{
+
+  /* USER CODE BEGIN ADC1_Init 0 */
+
+  /* USER CODE END ADC1_Init 0 */
+
+  ADC_ChannelConfTypeDef sConfig = {0};
+
+  /* USER CODE BEGIN ADC1_Init 1 */
+
+  /* USER CODE END ADC1_Init 1 */
+
+  /** Common config
+  */
+  hadc1.Instance = ADC1;
+  hadc1.Init.ClockPrescaler = ADC_CLOCK_ASYNC_DIV1;
+  hadc1.Init.Resolution = ADC_RESOLUTION_12B;
+  hadc1.Init.ScanConvMode = ADC_SCAN_DISABLE;
+  hadc1.Init.ContinuousConvMode = DISABLE;
+  hadc1.Init.DiscontinuousConvMode = DISABLE;
+  hadc1.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_NONE;
+  hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;
+  hadc1.Init.DataAlign = ADC_DATAALIGN_RIGHT;
+  hadc1.Init.NbrOfConversion = 1;
+  hadc1.Init.DMAContinuousRequests = DISABLE;
+  hadc1.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
+  hadc1.Init.LowPowerAutoWait = DISABLE;
+  hadc1.Init.Overrun = ADC_OVR_DATA_OVERWRITTEN;
+  if (HAL_ADC_Init(&hadc1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Configure Regular Channel
+  */
+  sConfig.Channel = ADC_CHANNEL_6;
+  sConfig.Rank = ADC_REGULAR_RANK_1;
+  sConfig.SingleDiff = ADC_SINGLE_ENDED;
+  sConfig.SamplingTime = ADC_SAMPLETIME_61CYCLES_5;
+  sConfig.OffsetNumber = ADC_OFFSET_NONE;
+  sConfig.Offset = 0;
+  if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN ADC1_Init 2 */
+
+  /* USER CODE END ADC1_Init 2 */
+
 }
 
 /**
@@ -542,7 +779,7 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOA, COIL1_Pin|COIL2_Pin|COIL3_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOA, COIL1_Pin|COIL2_Pin|COIL3_Pin|TRIGG_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOB, COIL4_Pin|LED_Pin, GPIO_PIN_RESET);
@@ -553,8 +790,8 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : COIL1_Pin COIL2_Pin COIL3_Pin */
-  GPIO_InitStruct.Pin = COIL1_Pin|COIL2_Pin|COIL3_Pin;
+  /*Configure GPIO pins : COIL1_Pin COIL2_Pin COIL3_Pin TRIGG_Pin */
+  GPIO_InitStruct.Pin = COIL1_Pin|COIL2_Pin|COIL3_Pin|TRIGG_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -566,6 +803,12 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : ECHO_Pin */
+  GPIO_InitStruct.Pin = ECHO_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  HAL_GPIO_Init(ECHO_GPIO_Port, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 

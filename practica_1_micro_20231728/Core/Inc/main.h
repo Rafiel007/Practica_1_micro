@@ -73,6 +73,10 @@ void Error_Handler(void);
 #define COIL4_GPIO_Port GPIOB
 #define LED_Pin GPIO_PIN_13
 #define LED_GPIO_Port GPIOB
+#define ECHO_Pin GPIO_PIN_8
+#define ECHO_GPIO_Port GPIOA
+#define TRIGG_Pin GPIO_PIN_9
+#define TRIGG_GPIO_Port GPIOA
 #define TMS_Pin GPIO_PIN_13
 #define TMS_GPIO_Port GPIOA
 #define TCK_Pin GPIO_PIN_14
