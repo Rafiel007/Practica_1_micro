@@ -70,32 +70,44 @@ typedef enum
   MODO_FALLA
 } ModoSistema_t;
 
-
+//telemetria, lectura y cambio de linea de comando
 static volatile uint8_t byte_rx = 0;
 static volatile uint8_t linea_rx_lista = 0;
 static char buffer_rx_trabajo[RX_CMD_MAX_LEN];
 static uint16_t indice_rx_trabajo = 0;
 static char buffer_rx_listo[RX_CMD_MAX_LEN];
 
+//modos de motor y angulos
 static ModoSistema_t modo_actual = MODO_MANUAL;
 static ModoSistema_t modo_activo_anterior = MODO_MANUAL;
 static float angulo_objetivo_grados = 0.0f;
 static float angulo_actual_grados = 0.0f;
+
+//para temperatura y distancia
 static float ultima_temp_c = 20.0f;
 static float umbral_cm = 50.0f;
 
+//movimiento de motor paso a paso
 static uint32_t ultimo_tick_paso = 0U;
 static uint8_t indice_paso_bobina = 0U;
 static int32_t paso_actual_acumulado = 0;
 
 
-// Arreglo de secuencias de pasos para el motor paso a paso
 static const uint8_t secuencia_pasos[4][4] = {
   {1U, 0U, 0U, 0U},
   {0U, 1U, 0U, 0U},
   {0U, 0U, 1U, 0U},
   {0U, 0U, 0U, 1U}
 };
+
+//barrido de motor 
+static float barrido_min_grados = 0.0f;
+
+static float barrido_max_grados = 180.0f;
+
+static uint8_t barrido_hacia_max = 1U;
+
+
 
 
 /* USER CODE END PV */
@@ -113,6 +125,9 @@ static void Procesar_Comando_UART(char *cmd);
 static void Motor_ApagarBobinas(void);
 static void Motor_AplicarPaso(uint8_t idx_fase);
 static void Motor_ActualizarNoBloqueante(uint32_t ahora_ms);
+
+//para barrido de motor
+static void Barrido_ActualizarNoBloqueante(void);
 
 /* USER CODE END PFP */
 
@@ -174,7 +189,7 @@ static void Procesar_Comando_UART(char *cmd)
     UART_EnviarCadena("OK\r\n");
   }
   
-  else if (strcmp(cmd, "MODE BARRIDO") == 0)
+  else if (strcmp(cmd, "MODE SCAN") == 0)
   {
     if (modo_actual == MODO_FALLA)
     {
@@ -183,6 +198,8 @@ static void Procesar_Comando_UART(char *cmd)
     }
     modo_actual = MODO_BARRIDO;
     modo_activo_anterior = MODO_BARRIDO;
+    barrido_hacia_max = 1U;
+    angulo_objetivo_grados = barrido_max_grados;
     UART_EnviarCadena("OK\r\n");
   }
 
@@ -254,8 +271,14 @@ static void Procesar_Comando_UART(char *cmd)
   {
     angulo_objetivo_grados = angulo_actual_grados;
     Motor_ApagarBobinas();
+    if (modo_actual != MODO_FALLA)
+    {
+      modo_actual = MODO_MANUAL;
+      modo_activo_anterior = MODO_MANUAL;
+    }
     UART_EnviarCadena("OK\r\n");
   }
+  
   else if (strcmp(cmd, "RESET") == 0)
   {
     modo_actual = modo_activo_anterior;
@@ -325,6 +348,42 @@ static void Motor_ActualizarNoBloqueante(uint32_t ahora_ms)
   }
 }
 
+// barrido de motor 
+static void Barrido_ActualizarNoBloqueante(void)
+{
+  int32_t paso_min;
+  int32_t paso_max;
+
+  if (modo_actual != MODO_BARRIDO)
+  {
+    return;
+  }
+
+  paso_min = (int32_t)((barrido_min_grados / GRADOS_POR_PASO) + ((barrido_min_grados >= 0.0f) ? 0.5f : -0.5f));
+
+  paso_max = (int32_t)((barrido_max_grados / GRADOS_POR_PASO) + ((barrido_max_grados >= 0.0f) ? 0.5f : -0.5f));
+
+  if (barrido_hacia_max != 0U)
+  {
+    angulo_objetivo_grados = barrido_max_grados;
+    if (paso_actual_acumulado >= paso_max)
+    {
+      barrido_hacia_max = 0U;
+      angulo_objetivo_grados = barrido_min_grados;
+    }
+  }
+  else
+  {
+    angulo_objetivo_grados = barrido_min_grados;
+    if (paso_actual_acumulado <= paso_min)
+    {
+      barrido_hacia_max = 1U;
+      angulo_objetivo_grados = barrido_max_grados;
+    }
+  }
+}
+
+
 /* USER CODE END 0 */
 
 /**
@@ -384,6 +443,7 @@ int main(void)
     }
 
     Motor_ActualizarNoBloqueante(HAL_GetTick());
+    Barrido_ActualizarNoBloqueante();
 
     /* USER CODE END WHILE */
 
