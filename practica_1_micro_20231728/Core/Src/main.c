@@ -103,7 +103,7 @@ static uint16_t indice_rx_trabajo = 0;
 static char buffer_rx_listo[RX_CMD_MAX_LEN];
 
 //modos de motor y angulos
-static ModoSistema_t modo_actual = MODO_MANUAL;
+static volatile ModoSistema_t modo_actual = MODO_MANUAL;
 static ModoSistema_t modo_activo_anterior = MODO_MANUAL;
 static float angulo_objetivo_grados = 0.0f;
 static float angulo_actual_grados = 0.0f;
@@ -115,7 +115,9 @@ static float umbral_cm = 50.0f;
 //movimiento de motor paso a paso
 static uint32_t ultimo_tick_paso = 0U;
 static uint8_t indice_paso_bobina = 0U;
-static int32_t paso_actual_acumulado = 0;
+static volatile int32_t paso_actual_acumulado = 0;
+static volatile int32_t paso_objetivo_motor = 0;
+static volatile uint32_t tick_motor_ms = 0;
 static volatile uint8_t paro_b1_pendiente = 0U;
 
 
@@ -423,21 +425,16 @@ static void Motor_AplicarPaso(uint8_t idx_fase)
 
 static void Motor_ActualizarNoBloqueante(uint32_t ahora_ms)
 {
-  int32_t paso_objetivo;
-
-  if (modo_actual == MODO_FALLA)
+  int32_t paso_objetivo = paso_objetivo_motor;
+  if (modo_actual == MODO_FALLA || paro_b1_pendiente != 0U)
   {
     Motor_ApagarBobinas();
     return;
   }
 
-  paso_objetivo = (int32_t)((angulo_objetivo_grados / GRADOS_POR_PASO) +
-                            ((angulo_objetivo_grados >= 0.0f) ? 0.5f : -0.5f));
-
   if (paso_actual_acumulado == paso_objetivo)
   {
     Motor_ApagarBobinas();
-    angulo_actual_grados = (float)paso_actual_acumulado * GRADOS_POR_PASO;
     return;
   }
 
@@ -467,7 +464,29 @@ static void Motor_ActualizarNoBloqueante(uint32_t ahora_ms)
 
     Motor_AplicarPaso(indice_paso_bobina);
     __set_PRIMASK(primask);
-    angulo_actual_grados = (float)paso_actual_acumulado * GRADOS_POR_PASO;
+  }
+}
+
+static void Motor_TimerInit(void)
+{
+  __HAL_RCC_TIM2_CLK_ENABLE();
+  /* APB1 dividido por dos: el reloj del temporizador equivale a HCLK. */
+  TIM2->PSC = HAL_RCC_GetHCLKFreq() / 1000000U - 1U;
+  TIM2->ARR = 999U;
+  TIM2->EGR = TIM_EGR_UG;
+  TIM2->SR = 0;
+  TIM2->DIER = TIM_DIER_UIE;
+  HAL_NVIC_SetPriority(TIM2_IRQn, 2, 0);
+  HAL_NVIC_EnableIRQ(TIM2_IRQn);
+  TIM2->CR1 = TIM_CR1_CEN;
+}
+
+void TIM2_IRQHandler(void)
+{
+  if ((TIM2->SR & TIM_SR_UIF) != 0U)
+  {
+    TIM2->SR = 0;
+    Motor_ActualizarNoBloqueante(++tick_motor_ms);
   }
 }
 
@@ -780,6 +799,7 @@ int main(void)
   Ultrasonido_Init();
   SalidaDAC_Init();
   LCD_Init();
+  Motor_TimerInit();
 
   /* USER CODE END 2 */
 
@@ -787,6 +807,7 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
 {
+    angulo_actual_grados = (float)paso_actual_acumulado * GRADOS_POR_PASO;
     Paro_B1_Actualizar();
 
     if (linea_rx_lista != 0U)
@@ -810,8 +831,8 @@ int main(void)
     Teclado_Actualizar(ahora_ms);
     LCD_Actualizar(ahora_ms, ModoATexto(modo_actual), angulo_actual_grados,
                    distancia_valida ? ultima_distancia_cm : -1.0f, ultima_temp_c);
-    Motor_ActualizarNoBloqueante(ahora_ms);
     Barrido_ActualizarNoBloqueante();
+    paso_objetivo_motor = (int32_t)(angulo_objetivo_grados / GRADOS_POR_PASO + 0.5f);
     Ultrasonido_ActualizarNoBloqueante(ahora_ms);
     LEDs_Estado_Actualizar(ahora_ms);
     SalidaDAC_Actualizar(distancia_valida ? ultima_distancia_cm : 0.0f,
