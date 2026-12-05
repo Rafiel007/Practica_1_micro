@@ -77,6 +77,10 @@ void Error_Handler(void);
 #define LED_GPIO_Port GPIOB
 #define LED_FALLA_Pin GPIO_PIN_5
 #define LED_FALLA_GPIO_Port GPIOB
+#define LED_VERDE_Pin GPIO_PIN_10
+#define LED_VERDE_GPIO_Port GPIOA
+#define LED_AMARILLO_Pin GPIO_PIN_7
+#define LED_AMARILLO_GPIO_Port GPIOC
 #define ECHO_Pin GPIO_PIN_8
 #define ECHO_GPIO_Port GPIOA
 #define TRIGG_Pin GPIO_PIN_9

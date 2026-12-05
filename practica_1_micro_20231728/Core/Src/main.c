@@ -443,17 +443,41 @@ static void Paro_B1_Actualizar(void)
   paro_b1_pendiente = 0U;
 }
 
-static void LED_Falla_Actualizar(uint32_t ahora_ms)
+static void LEDs_Estado_Actualizar(uint32_t ahora_ms)
 {
-  const uint32_t periodo_ms = 500U;
-  GPIO_PinState estado = GPIO_PIN_RESET;
+  const uint32_t periodo_falla_ms = 500U;
+  const float margen_advertencia_cm = 10.0f;
+  GPIO_PinState rojo = GPIO_PIN_RESET;
+  GPIO_PinState amarillo = GPIO_PIN_RESET;
+  GPIO_PinState verde = GPIO_PIN_RESET;
 
-  if (modo_actual == MODO_FALLA && (ahora_ms % periodo_ms) < (periodo_ms / 2U))
+  if (modo_actual == MODO_FALLA)
   {
-    estado = GPIO_PIN_SET;
+    if ((ahora_ms % periodo_falla_ms) < (periodo_falla_ms / 2U))
+    {
+      rojo = GPIO_PIN_SET;
+    }
+  }
+  else if (distancia_valida == 0U)
+  {
+    amarillo = GPIO_PIN_SET;
+  }
+  else if (modo_actual == MODO_ALARMA && ultima_distancia_cm < umbral_cm)
+  {
+    rojo = GPIO_PIN_SET;
+  }
+  else if (ultima_distancia_cm <= umbral_cm + margen_advertencia_cm)
+  {
+    amarillo = GPIO_PIN_SET;
+  }
+  else
+  {
+    verde = GPIO_PIN_SET;
   }
 
-  HAL_GPIO_WritePin(LED_FALLA_GPIO_Port, LED_FALLA_Pin, estado);
+  HAL_GPIO_WritePin(LED_FALLA_GPIO_Port, LED_FALLA_Pin, rojo);
+  HAL_GPIO_WritePin(LED_AMARILLO_GPIO_Port, LED_AMARILLO_Pin, amarillo);
+  HAL_GPIO_WritePin(LED_VERDE_GPIO_Port, LED_VERDE_Pin, verde);
 }
 
 static void DWT_Init_Micros(void)
@@ -753,7 +777,7 @@ int main(void)
     Motor_ActualizarNoBloqueante(ahora_ms);
     Barrido_ActualizarNoBloqueante();
     Ultrasonido_ActualizarNoBloqueante(ahora_ms);
-    LED_Falla_Actualizar(ahora_ms);
+    LEDs_Estado_Actualizar(ahora_ms);
 
     ADC1_LeerSecuenciaNoBloqueante(ahora_ms);
     ADC1_ProcesarResultados();
@@ -949,7 +973,8 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOA, COIL1_Pin|COIL2_Pin|COIL3_Pin|TRIGG_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOA, COIL1_Pin|COIL2_Pin|COIL3_Pin|TRIGG_Pin|LED_VERDE_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(LED_AMARILLO_GPIO_Port, LED_AMARILLO_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOB, COIL4_Pin|LED_Pin|LED_FALLA_Pin, GPIO_PIN_RESET);
@@ -960,12 +985,16 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : COIL1_Pin COIL2_Pin COIL3_Pin TRIGG_Pin */
-  GPIO_InitStruct.Pin = COIL1_Pin|COIL2_Pin|COIL3_Pin|TRIGG_Pin;
+  /*Configure GPIO pins : COIL1_Pin COIL2_Pin COIL3_Pin TRIGG_Pin LED_VERDE_Pin */
+  GPIO_InitStruct.Pin = COIL1_Pin|COIL2_Pin|COIL3_Pin|TRIGG_Pin|LED_VERDE_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : LED_AMARILLO_Pin */
+  GPIO_InitStruct.Pin = LED_AMARILLO_Pin;
+  HAL_GPIO_Init(LED_AMARILLO_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pins : COIL4_Pin LED_Pin LED_FALLA_Pin */
   GPIO_InitStruct.Pin = COIL4_Pin|LED_Pin|LED_FALLA_Pin;
