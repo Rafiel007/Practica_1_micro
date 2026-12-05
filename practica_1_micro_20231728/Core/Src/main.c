@@ -21,6 +21,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "keypad.h"
 #include "string.h"
 #include "stdio.h"
 #include "stdlib.h"
@@ -359,6 +360,45 @@ int ang_e, ang_d, tmp_e, tmp_d;
   else
   {
     UART_EnviarCadena("ERR 1\r\n");
+  }
+}
+
+static void Teclado_Actualizar(uint32_t ahora)
+{
+  static char orden[9] = "GOTO ";
+  static unsigned digitos;
+  char tecla = Keypad_Poll(ahora);
+  if (modo_actual != MODO_MANUAL) digitos = 0;
+  if (!tecla) return;
+  if (tecla == '*')
+  {
+    digitos = 0;
+    if (modo_actual == MODO_FALLA) Procesar_Comando_UART("RESET");
+    return;
+  }
+  if (modo_actual == MODO_FALLA) return;
+  if (tecla >= 'A' && tecla <= 'C')
+  {
+    static char modos[][11] = {"MODE MAN", "MODE SCAN", "MODE ALARM"};
+    digitos = 0;
+    Procesar_Comando_UART(modos[tecla - 'A']);
+    return;
+  }
+  if (modo_actual != MODO_MANUAL) return;
+  if (tecla >= '0' && tecla <= '9')
+  {
+    if (digitos < 3U) orden[5U + digitos++] = tecla;
+    else digitos = 4U;
+  }
+  else if (tecla == '#')
+  {
+    if (digitos > 0U && digitos <= 3U)
+    {
+      orden[5U + digitos] = 0;
+      Procesar_Comando_UART(orden);
+    }
+    else UART_EnviarCadena("ERR 2\r\n");
+    digitos = 0;
   }
 }
 
@@ -742,6 +782,7 @@ int main(void)
   MX_USART2_UART_Init();
   MX_ADC1_Init();
   /* USER CODE BEGIN 2 */
+  Keypad_Init();
 
   Motor_ApagarBobinas();
   UART_EnviarCadena("Placa encendida\r\n");
@@ -774,6 +815,7 @@ int main(void)
 
     uint32_t ahora_ms = HAL_GetTick();
 
+    Teclado_Actualizar(ahora_ms);
     Motor_ActualizarNoBloqueante(ahora_ms);
     Barrido_ActualizarNoBloqueante();
     Ultrasonido_ActualizarNoBloqueante(ahora_ms);
