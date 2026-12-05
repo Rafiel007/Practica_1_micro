@@ -529,72 +529,59 @@ static void DWT_Init_Micros(void)
   DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 }
 
-static uint8_t Ultrasonido_MedirCm(float *dist_out_cm)
+static void Ultrasonido_Init(void)
 {
-  uint32_t clk_mhz = SystemCoreClock / 1000000U;
-  if (clk_mhz == 0U)
-  {
-    clk_mhz = 8U;
-  }
+  __HAL_RCC_TIM1_CLK_ENABLE();
+  GPIO_InitTypeDef pin = {0};
+  pin.Pin = ECHO_Pin;
+  pin.Mode = GPIO_MODE_AF_PP;
+  pin.Alternate = GPIO_AF6_TIM1;
+  HAL_GPIO_Init(ECHO_GPIO_Port, &pin);
 
-  
-  HAL_GPIO_WritePin(TRIGG_GPIO_Port, TRIGG_Pin, GPIO_PIN_RESET);
-  uint32_t t0 = DWT->CYCCNT;
-  while (((DWT->CYCCNT - t0) / clk_mhz) < 2U) {}
-
-  HAL_GPIO_WritePin(TRIGG_GPIO_Port, TRIGG_Pin, GPIO_PIN_SET);
-  t0 = DWT->CYCCNT;
-  while (((DWT->CYCCNT - t0) / clk_mhz) < 10U) {}
-  HAL_GPIO_WritePin(TRIGG_GPIO_Port, TRIGG_Pin, GPIO_PIN_RESET);
-
-  
-  uint32_t inicio_espera = DWT->CYCCNT;
-  uint32_t timeout_ciclos = 25000U * clk_mhz;
-  while (HAL_GPIO_ReadPin(ECHO_GPIO_Port, ECHO_Pin) == GPIO_PIN_RESET)
-  {
-    if ((DWT->CYCCNT - inicio_espera) > timeout_ciclos)
-    {
-      return 0U;
-    }
-  }
-
-  
-  
-  uint32_t inicio_pulso = DWT->CYCCNT;
-  while (HAL_GPIO_ReadPin(ECHO_GPIO_Port, ECHO_Pin) == GPIO_PIN_SET)
-  {
-    if ((DWT->CYCCNT - inicio_pulso) > timeout_ciclos)
-    {
-      return 0U;
-    }
-  }
-
-  uint32_t ciclos_pulso = DWT->CYCCNT - inicio_pulso;
-  float tiempo_s = (float)ciclos_pulso / (float)SystemCoreClock;
-
-  
-  float vel_cm_por_s = (331.3f + (0.606f * ultima_temp_c)) * 100.0f;
-  float distancia = (tiempo_s * vel_cm_por_s) * 0.5f;
-
-  if (distancia < 2.0f || distancia > 400.0f)
-  {
-    return 0U;
-  }
-
-  *dist_out_cm = distancia;
-  return 1U;
+  /* APB2 sin divisor. Ambos canales capturan la misma entrada TI1. */
+  TIM1->PSC = HAL_RCC_GetPCLK2Freq() / 1000000U - 1U;
+  TIM1->ARR = 65535U;
+  TIM1->CCMR1 = TIM_CCMR1_CC1S_0 | TIM_CCMR1_CC2S_1;
+  TIM1->EGR = TIM_EGR_UG;
+  TIM1->CR1 = TIM_CR1_CEN;
 }
 
 static void Ultrasonido_ActualizarNoBloqueante(uint32_t ahora_ms)
 {
-  if ((ahora_ms - ultimo_tick_ultrasónico) < 150U)
+  static uint8_t midiendo;
+  if (!midiendo)
   {
+    if (ahora_ms - ultimo_tick_ultrasónico < 65U) return;
+    ultimo_tick_ultrasónico = ahora_ms;
+    TIM1->CNT = 0;
+    TIM1->SR = 0;
+    TIM1->CCER = TIM_CCER_CC1E | TIM_CCER_CC2E | TIM_CCER_CC2P;
+    HAL_GPIO_WritePin(TRIGG_GPIO_Port, TRIGG_Pin, GPIO_PIN_SET);
+    uint32_t comienzo = DWT->CYCCNT;
+    while ((uint32_t)(DWT->CYCCNT - comienzo) < SystemCoreClock / 100000U) {}
+    HAL_GPIO_WritePin(TRIGG_GPIO_Port, TRIGG_Pin, GPIO_PIN_RESET);
+    midiendo = 1;
     return;
   }
-  ultimo_tick_ultrasónico = ahora_ms;
 
-  float lectura_cm = 0.0f;
-  if (Ultrasonido_MedirCm(&lectura_cm) != 0U)
+  const uint32_t capturas = TIM_SR_CC1IF | TIM_SR_CC2IF;
+  uint32_t estado = TIM1->SR;
+  if ((estado & capturas) != capturas &&
+      ahora_ms - ultimo_tick_ultrasónico < 30U) return;
+
+  TIM1->CCER = 0;
+  uint32_t subida = TIM1->CCR1;
+  uint32_t bajada = TIM1->CCR2;
+  midiendo = 0;
+  float lectura_cm = -1.0f;
+  if ((estado & capturas) == capturas &&
+      !(estado & (TIM_SR_CC1OF | TIM_SR_CC2OF)) &&
+      bajada > subida && bajada <= 30000U)
+  {
+    lectura_cm = (float)(bajada - subida) * (331.3f + 0.606f * ultima_temp_c)
+                 / 20000.0f;
+  }
+  if (lectura_cm >= 2.0f && lectura_cm <= 400.0f)
   {
     ultima_distancia_cm = lectura_cm;
     distancia_valida = 1U;
@@ -603,7 +590,7 @@ static void Ultrasonido_ActualizarNoBloqueante(uint32_t ahora_ms)
   else
   {
     distancia_valida = 0U;
-    fallos_ultrasonico++;
+    if (fallos_ultrasonico < 5U) fallos_ultrasonico++;
 
     // si pasan 5 fallos seguidos, entra en estado falla
     if (fallos_ultrasonico >= 5U && modo_actual != MODO_FALLA)
@@ -790,6 +777,7 @@ int main(void)
   UART_EnviarCadena("Placa encendida\r\n");
   (void)HAL_UART_Receive_IT(&huart2, (uint8_t *)&byte_rx, 1U);
   DWT_Init_Micros();
+  Ultrasonido_Init();
   SalidaDAC_Init();
   LCD_Init();
 
