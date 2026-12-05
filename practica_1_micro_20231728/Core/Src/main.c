@@ -548,35 +548,6 @@ static void Barrido_ActualizarNoBloqueante(void)
   }
 }
 
-static void Umbral_ADC_ActualizarNoBloqueante(uint32_t ahora_ms)
-{
-  if ((ahora_ms - ultimo_tick_adc) < INTERVALO_MUESTRA_ADC_MS)
-  {
-    return;
-  }
-  ultimo_tick_adc = ahora_ms;
-
-  if (HAL_ADC_Start(&hadc1) == HAL_OK)
-  {
-    if (HAL_ADC_PollForConversion(&hadc1, 1U) == HAL_OK)
-    {
-      acumulador_adc += HAL_ADC_GetValue(&hadc1);
-      cuenta_muestras_adc++;
-
-      if (cuenta_muestras_adc >= NUM_MUESTRAS_ADC)
-      {
-        float promedio_raw = (float)acumulador_adc / (float)NUM_MUESTRAS_ADC;
-        float frac = promedio_raw / 4095.0f;
-        umbral_cm = UMBRAL_MIN_CM + (frac * (UMBRAL_MAX_CM - UMBRAL_MIN_CM));
-
-        acumulador_adc = 0U;
-        cuenta_muestras_adc = 0U;
-      }
-    }
-    (void)HAL_ADC_Stop(&hadc1);
-  }
-}
-
 //temperatura
 static void ADC1_LeerSecuenciaNoBloqueante(uint32_t ahora_ms)
 {
