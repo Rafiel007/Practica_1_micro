@@ -22,6 +22,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "keypad.h"
+#include "lcd.h"
 #include "string.h"
 #include "stdio.h"
 #include "stdlib.h"
@@ -788,6 +789,7 @@ int main(void)
   UART_EnviarCadena("Placa encendida\r\n");
   (void)HAL_UART_Receive_IT(&huart2, (uint8_t *)&byte_rx, 1U);
   DWT_Init_Micros();
+  LCD_Init();
 
   /* USER CODE END 2 */
 
@@ -816,6 +818,8 @@ int main(void)
     uint32_t ahora_ms = HAL_GetTick();
 
     Teclado_Actualizar(ahora_ms);
+    LCD_Actualizar(ahora_ms, ModoATexto(modo_actual), angulo_actual_grados,
+                   distancia_valida ? ultima_distancia_cm : -1.0f, ultima_temp_c);
     Motor_ActualizarNoBloqueante(ahora_ms);
     Barrido_ActualizarNoBloqueante();
     Ultrasonido_ActualizarNoBloqueante(ahora_ms);
