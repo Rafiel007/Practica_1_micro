@@ -113,6 +113,7 @@ static float umbral_cm = 50.0f;
 static uint32_t ultimo_tick_paso = 0U;
 static uint8_t indice_paso_bobina = 0U;
 static int32_t paso_actual_acumulado = 0;
+static volatile uint8_t paro_b1_pendiente = 0U;
 
 
 static const uint8_t secuencia_pasos[4][4] = {
@@ -176,7 +177,6 @@ static void Ultrasonido_ActualizarNoBloqueante(uint32_t ahora_ms);
 static void Barrido_ActualizarNoBloqueante(void);
 
 
-static void Umbral_ADC_ActualizarNoBloqueante(uint32_t ahora_ms);
 
 static uint32_t ultimo_raw_ntc = 2048U;
 static uint8_t adc_secuencia_lista = 0U;
@@ -401,6 +401,15 @@ static void Motor_ActualizarNoBloqueante(uint32_t ahora_ms)
 
   if ((ahora_ms - ultimo_tick_paso) >= INTERVALO_PASO_MS)
   {
+    // Protege la escritura de las cuatro fases frente al paro por B1.
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    if (paro_b1_pendiente != 0U)
+    {
+      __set_PRIMASK(primask);
+      return;
+    }
+
     ultimo_tick_paso = ahora_ms;
 
     if (paso_actual_acumulado < paso_objetivo)
@@ -415,8 +424,23 @@ static void Motor_ActualizarNoBloqueante(uint32_t ahora_ms)
     }
 
     Motor_AplicarPaso(indice_paso_bobina);
+    __set_PRIMASK(primask);
     angulo_actual_grados = (float)paso_actual_acumulado * GRADOS_POR_PASO;
   }
+}
+
+static void Paro_B1_Actualizar(void)
+{
+  if (paro_b1_pendiente == 0U)
+  {
+    return;
+  }
+
+  modo_activo_anterior = MODO_MANUAL;
+  modo_actual = MODO_FALLA;
+  angulo_objetivo_grados = angulo_actual_grados;
+  HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, GPIO_PIN_SET);
+  paro_b1_pendiente = 0U;
 }
 
 static void DWT_Init_Micros(void)
@@ -693,6 +717,8 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
 {
+    Paro_B1_Actualizar();
+
     if (linea_rx_lista != 0U)
     {
         char cmd_local[RX_CMD_MAX_LEN];
@@ -949,11 +975,26 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
-
+  if (HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_RESET)
+  {
+    paro_b1_pendiente = 1U;
+  }
   /* USER CODE END MX_GPIO_Init_2 */
+
+  HAL_NVIC_SetPriority(EXTI15_10_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);
 }
 
 /* USER CODE BEGIN 4 */
+
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+  if (GPIO_Pin == B1_Pin)
+  {
+    paro_b1_pendiente = 1U;
+    Motor_ApagarBobinas();
+  }
+}
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
