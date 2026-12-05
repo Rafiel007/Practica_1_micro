@@ -443,6 +443,19 @@ static void Paro_B1_Actualizar(void)
   paro_b1_pendiente = 0U;
 }
 
+static void LED_Falla_Actualizar(uint32_t ahora_ms)
+{
+  const uint32_t periodo_ms = 500U;
+  GPIO_PinState estado = GPIO_PIN_RESET;
+
+  if (modo_actual == MODO_FALLA && (ahora_ms % periodo_ms) < (periodo_ms / 2U))
+  {
+    estado = GPIO_PIN_SET;
+  }
+
+  HAL_GPIO_WritePin(LED_FALLA_GPIO_Port, LED_FALLA_Pin, estado);
+}
+
 static void DWT_Init_Micros(void)
 {
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
@@ -740,6 +753,7 @@ int main(void)
     Motor_ActualizarNoBloqueante(ahora_ms);
     Barrido_ActualizarNoBloqueante();
     Ultrasonido_ActualizarNoBloqueante(ahora_ms);
+    LED_Falla_Actualizar(ahora_ms);
 
     ADC1_LeerSecuenciaNoBloqueante(ahora_ms);
     ADC1_ProcesarResultados();
@@ -938,7 +952,7 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(GPIOA, COIL1_Pin|COIL2_Pin|COIL3_Pin|TRIGG_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, COIL4_Pin|LED_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, COIL4_Pin|LED_Pin|LED_FALLA_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin : B1_Pin */
   GPIO_InitStruct.Pin = B1_Pin;
@@ -953,8 +967,8 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : COIL4_Pin LED_Pin */
-  GPIO_InitStruct.Pin = COIL4_Pin|LED_Pin;
+  /*Configure GPIO pins : COIL4_Pin LED_Pin LED_FALLA_Pin */
+  GPIO_InitStruct.Pin = COIL4_Pin|LED_Pin|LED_FALLA_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
