@@ -47,6 +47,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     Core/Src/keypad.c
     Core/Src/lcd.c
+    Core/Src/salida_dac.c
 )
 
 # Add include paths

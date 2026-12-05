@@ -23,6 +23,7 @@
 /* USER CODE BEGIN Includes */
 #include "keypad.h"
 #include "lcd.h"
+#include "salida_dac.h"
 #include "string.h"
 #include "stdio.h"
 #include "stdlib.h"
@@ -789,6 +790,7 @@ int main(void)
   UART_EnviarCadena("Placa encendida\r\n");
   (void)HAL_UART_Receive_IT(&huart2, (uint8_t *)&byte_rx, 1U);
   DWT_Init_Micros();
+  SalidaDAC_Init();
   LCD_Init();
 
   /* USER CODE END 2 */
@@ -824,6 +826,9 @@ int main(void)
     Barrido_ActualizarNoBloqueante();
     Ultrasonido_ActualizarNoBloqueante(ahora_ms);
     LEDs_Estado_Actualizar(ahora_ms);
+    SalidaDAC_Actualizar(distancia_valida ? ultima_distancia_cm : 0.0f,
+                         modo_actual == MODO_ALARMA && distancia_valida &&
+                         ultima_distancia_cm < umbral_cm);
 
     ADC1_LeerSecuenciaNoBloqueante(ahora_ms);
     ADC1_ProcesarResultados();
@@ -1019,11 +1024,11 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOA, COIL1_Pin|COIL2_Pin|COIL3_Pin|TRIGG_Pin|LED_VERDE_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOA, COIL1_Pin|COIL2_Pin|TRIGG_Pin|LED_VERDE_Pin, GPIO_PIN_RESET);
   HAL_GPIO_WritePin(LED_AMARILLO_GPIO_Port, LED_AMARILLO_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, COIL4_Pin|LED_Pin|LED_FALLA_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, COIL3_Pin|COIL4_Pin|LED_Pin|LED_FALLA_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin : B1_Pin */
   GPIO_InitStruct.Pin = B1_Pin;
@@ -1031,8 +1036,8 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : COIL1_Pin COIL2_Pin COIL3_Pin TRIGG_Pin LED_VERDE_Pin */
-  GPIO_InitStruct.Pin = COIL1_Pin|COIL2_Pin|COIL3_Pin|TRIGG_Pin|LED_VERDE_Pin;
+  /*Configure GPIO pins : COIL1_Pin COIL2_Pin TRIGG_Pin LED_VERDE_Pin */
+  GPIO_InitStruct.Pin = COIL1_Pin|COIL2_Pin|TRIGG_Pin|LED_VERDE_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -1042,8 +1047,8 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pin = LED_AMARILLO_Pin;
   HAL_GPIO_Init(LED_AMARILLO_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : COIL4_Pin LED_Pin LED_FALLA_Pin */
-  GPIO_InitStruct.Pin = COIL4_Pin|LED_Pin|LED_FALLA_Pin;
+  /*Configure GPIO pins : COIL3_Pin COIL4_Pin LED_Pin LED_FALLA_Pin */
+  GPIO_InitStruct.Pin = COIL3_Pin|COIL4_Pin|LED_Pin|LED_FALLA_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
